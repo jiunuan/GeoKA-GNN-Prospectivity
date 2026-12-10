@@ -82,6 +82,49 @@ class MethodTests(unittest.TestCase):
         _, _, replay_state = transform_features(changed, features, [0, 1, 2, 3, 4, 5])
         assert replay_state == original
 
+    def test_partially_observed_chemistry_reaches_node_encoder(self):
+        frame = pd.DataFrame(dict(A_clr=[1., 3., 5.], B_clr=[2., 4., np.nan], aeromagnetic_F3=[7., 9., 11.]))
+        features = dict(continuous=list(frame), categorical=[],
+                        geochemistry=["A_clr", "B_clr"], aeromagnetic="aeromagnetic_F3")
+        x, cards, _ = transform_features(frame, features, [0, 1])
+        # A survives scaling on the partially observed row and B is filled with its median.
+        np.testing.assert_array_equal(x[2], [3., 0., 3., .5, 0., 0.])
+        meta = dict(continuous_count=3, cardinalities=cards, geochemistry_indices=[0, 1])
+        model = pipeline._model(meta, self.config()["model"], "cpu").eval()
+        with patch.object(model.node_first, "forward", wraps=model.node_first.forward) as first:
+            with torch.no_grad():
+                model(torch.from_numpy(x), torch.empty((2, 0), dtype=torch.long), torch.empty((0, 4)))
+        self.assertAlmostEqual(first.call_args.args[0][2, 0].item(), np.tanh(1.))
+        assert first.call_args.args[0][2, 1].item() == 0.
+
+    def test_paper_learning_rate_schedule(self):
+        options = self.config()["training"]
+        epochs, warmup = options["epochs"], options["warmup_epochs"]
+        peak, floor = options["learning_rate"], options["min_lr_ratio"]
+        assert (epochs, peak, options["weight_decay"]) == (400, .000277, .00987)
+        rates = [pipeline._epoch_learning_rate(peak, epoch, epochs, warmup, floor)
+                 for epoch in range(1, epochs + 1)]
+        np.testing.assert_allclose(rates[:warmup], np.linspace(peak / warmup, peak, warmup))
+        self.assertAlmostEqual(rates[warmup + (epochs - warmup) // 2 - 1], peak * (1 + floor) / 2)
+        self.assertAlmostEqual(rates[-1], peak * floor)
+        assert np.all(np.diff(rates[warmup - 1:]) < 0)
+
+    def test_paper_sample_and_feature_defaults(self):
+        cfg = self.config()
+        features = cfg["features"]
+        assert len(features["geochemistry"]) == len(set(features["geochemistry"])) == 33
+        assert len(features["continuous"]) + len(features["categorical"]) + 3 == 39
+        row, col = np.indices((70, 70)).reshape(2, -1)
+        centers = np.zeros(len(row), dtype=int)
+        positions = [(i, j) for i in range(5, 70, 7) for j in range(5, 70, 7)][:67]
+        for i, j in positions:
+            centers[i * 70 + j] = 1
+        frame = pd.DataFrame(dict(row=row, col=col, x=col * 1000., y=-row * 1000., known_positive=centers))
+        samples = fixed_samples(frame, cfg["sampling"], self.root / "paper_samples.json")
+        for label in ("positive", "negative"):
+            assert len(samples[f"{label}_development_centers"]) == 53
+            assert len(samples[f"{label}_test_centers"]) == 14
+
     def test_along_cross_touch_and_angle_rules(self):
         xy = np.array([[0, 200], [1000, 200], [0, -200], [0, 0],
                        [0, 1200], [1000, 1200], [2500, 200], [1000, 1000]], float)
@@ -131,7 +174,7 @@ class MethodTests(unittest.TestCase):
 
     def test_joint_relation_uses_each_geological_attribute(self):
         torch.manual_seed(16)
-        model = RelationKAGAT(2, [3], self.config()["model"], [0]).eval()
+        model = RelationKAGAT(2, [3], self.config()["model"]).eval()
         assert not any(name.startswith("geo_") for name, _ in model.named_children())
         assert model.relation_first.in_features == 2 * model.hidden + 4
         x = torch.cat((torch.randn(6, 2), torch.ones(6, 1), torch.tensor([[0., 1., 0.]]).repeat(6, 1)), 1)

@@ -9,14 +9,11 @@ from .kan import KANLinear
 
 
 class RelationKAGAT(nn.Module):
-    def __init__(self, continuous_count, cardinalities, settings, geochemistry_indices=()):
+    def __init__(self, continuous_count, cardinalities, settings):
         super().__init__()
         self.continuous_count = continuous_count
         self.cardinalities = list(cardinalities)
         self.missing_count = 3
-        self.geochemistry_indices = list(geochemistry_indices)
-        if any(i < 0 or i >= continuous_count for i in self.geochemistry_indices):
-            raise ValueError("Geochemistry feature index out of bounds")
         self.settings = dict(settings)
         self.hidden = int(settings["hidden_channels"])
         self.heads = int(settings["attention_heads"])
@@ -62,13 +59,6 @@ class RelationKAGAT(nn.Module):
     def _encode_message(self, source, relation):
         return self.message(torch.cat((source, relation), -1))
 
-    def _gate_geochemistry(self, continuous, missing):
-        if not self.geochemistry_indices:
-            return continuous
-        gated = continuous.clone()
-        gated[:, self.geochemistry_indices] *= missing[:, 1:2]
-        return gated
-
     def _chunks(self, function, *tensors):
         parts = []
         for start in range(0, len(tensors[0]), self.chunk_size):
@@ -85,8 +75,7 @@ class RelationKAGAT(nn.Module):
             raise ValueError("Expected distance, same igneous body, along fault and cross fault")
         categories = [emb(x[:, count + i].long()) for i, emb in enumerate(self.embeddings)]
         missing = x[:, count + cats:]
-        continuous = self._gate_geochemistry(x[:, :count], missing)
-        inputs = torch.cat((torch.tanh(continuous / 3), *categories, missing), -1)
+        inputs = torch.cat((torch.tanh(x[:, :count] / 3), *categories, missing), -1)
         stable = self.node_second(torch.tanh(self.node_first(inputs)))
         h = F.dropout(stable, self.dropout, self.training)
         source, target = edge_index

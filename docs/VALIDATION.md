@@ -48,7 +48,7 @@ residual channels. These are method checks, not historical checkpoint replays.
 ## Classification threshold
 
 Section 4.1 is implemented by maximizing Youden J over pooled development OOF
-scores after the three folds' checkpoints have been selected. J is
+scores from the final checkpoints of the three fixed-duration folds. J is
 sensitivity + specificity - 1. Among tied maxima, the highest finite cutoff is selected.
 The prediction rule is score >= cutoff. The chosen threshold and objective are
 saved in `cross_validation/threshold_selection.json` and the CV summary, with the
@@ -68,12 +68,16 @@ development summaries. Raw-score thresholds do not apply to area-percentile maps
 - Full-graph versus exact one-hop target inference, including isolated nodes.
 - Per-fold fitting; held-out extreme values and unseen categories do not change
   training preprocessing; degenerate IQR and all-missing training columns.
+- Feature-wise median imputation preserves observed chemistry in partially
+  observed nodes and passes the original missingness indicators to the model.
 - Partial-observation CLR, explicit replacement, finite-support IDW and duplicate
   exact-point averaging; CLR is applied before interpolation.
 - Endpoint touching versus true crossing, along-fault angle/buffer/arc limits,
   inferred-fault exclusion, strict polygon interior and whole-segment coverage.
 - Every development node validated once; expanded patches do not cross folds;
   the outer test is predicted once after final refit and never during CV.
+- Fixed-duration training and refit use the configured linear warmup and cosine
+  learning-rate schedule. Histories record the learning rate used at each update.
 - Every geological attribute affects the joint relation and receives gradients.
 - The eight-module joint architecture matches the Section 2.3 equations.
 - Youden selection matches exhaustive confusion counts, handles tied and constant

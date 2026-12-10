@@ -205,7 +205,12 @@ def transform_features(frame, features, fit_indices=None, state=None):
         raise ValueError("Feature configuration changed after preprocessing was fitted")
     if state.get("method") != "train_fold_median_IQR":
         raise ValueError("Incompatible preprocessing schema; prepare a fresh run")
-    normalized = np.nan_to_num((values - state["center"]) / state["scale"], nan=0., posinf=0., neginf=0.)
+    # Impute missing entries individually using the training-fold median.
+    # Keep the original missingness flags for the node encoder.
+    observed = np.isfinite(values)
+    center = np.asarray(state["center"])
+    imputed = np.where(observed, values, center)
+    normalized = (imputed - center) / state["scale"]
     categories, cardinalities = [], []
     for name in cat_names:
         raw = frame[name].to_numpy(dtype=float)
@@ -214,9 +219,10 @@ def transform_features(frame, features, fit_indices=None, state=None):
         mapping = {value: index + 1 for index, value in enumerate(state["categories"][name])}
         categories.append(np.array([mapping.get(value, 0) for value in raw])[:, None])
         cardinalities.append(len(mapping) + 1)
-    missing = np.column_stack((np.isnan(values[:, chemistry_indices]).mean(1),
-                               np.isfinite(values[:, chemistry_indices]).all(1),
-                               np.isnan(values[:, names.index(magnetic)])))
+    chemistry_observed = observed[:, chemistry_indices]
+    missing = np.column_stack(((~chemistry_observed).mean(1),
+                               chemistry_observed.all(1),
+                               ~observed[:, names.index(magnetic)]))
     encoded = np.concatenate((normalized, *categories, missing), axis=1).astype(np.float32)
     if not np.isfinite(encoded).all():
         raise ValueError("Nonfinite encoded features")

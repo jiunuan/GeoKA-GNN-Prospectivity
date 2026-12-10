@@ -150,8 +150,10 @@ def check(root):
     settings = yaml.safe_load((Path(__file__).resolve().parents[1] / "configs/default.yaml").read_text())["model"]
     settings["dropout"] = 0.
     torch.manual_seed(39)
-    model = RelationKAGAT(4, [3], settings, [0, 1]).eval()
+    model = RelationKAGAT(4, [3], settings).eval()
     x = torch.cat((torch.randn(80, 4), torch.ones(80, 1), torch.tensor([[0., 1., 0.]]).repeat(80, 1)), 1)
+    x[::7, 1] = 0.  # Training-median imputation in standardized space.
+    x[::7, -3:-1] = torch.tensor([.5, 0.])
     edges = torch.tensor(np.concatenate((pairs, pairs[:, ::-1])).T)
     attrs = torch.tensor(np.tile(np.c_[np.linalg.norm(xy[pairs[:, 0]] - xy[pairs[:, 1]], axis=1) / 1500, actual], (2, 1)), dtype=torch.float32)
     reference = copy.deepcopy(model)
@@ -164,8 +166,7 @@ def check(root):
     attention = function(path, "_aggregation_weights", namespace, "RelationKAGATV2")
     message = function(path, "_encode_message", namespace, "RelationKAGATV2")
     with torch.no_grad():
-        continuous = x[:, :4].clone()
-        continuous[:, [0, 1]] *= x[:, -2:-1]
+        continuous = x[:, :4]
         node_input = torch.cat((torch.tanh(continuous / 3), reference.embeddings[0](x[:, 4].long()), x[:, -3:]), -1)
         h = reference.node_second(torch.tanh(reference.node_first(node_input)))
         source, target = edges

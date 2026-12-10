@@ -30,7 +30,7 @@ Category IDs are finite integers or missing. Raw category zero is legitimate whe
 observed in training. Missing/unseen categories map to embedding index zero.
 `features.geochemistry` lists chemistry columns; `features.aeromagnetic` identifies
 one magnetic column. Both refer to configured continuous features and determine
-the three research availability indicators and chemistry-availability gate.
+the three availability indicators, computed before feature-wise median imputation.
 
 ## Geological geometries
 
@@ -91,8 +91,9 @@ observations on exact hits. Document any aggregation performed beforehand.
 
 `prepare` starts at the aligned table and does not rerun IDW. Keep `features.clr: []`
 for already transformed inputs. Configured `log1p` runs before fold normalization.
-Each fold learns median/IQR and category vocabulary independently. Missing
-standardized entries become zero. Output layout is continuous features, category
+Each fold learns median/IQR and category vocabulary independently. Each missing
+entry is filled with its training-fold feature median before scaling. Observed
+entries in the same node remain available. Output layout is continuous features, category
 indices, chemistry missing fraction, chemistry complete-availability flag, and
 magnetic missing flag. Entirely missing training columns use center 0/scale 1 and
 are recorded in preprocessing metadata.

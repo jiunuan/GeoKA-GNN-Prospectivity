@@ -198,10 +198,18 @@ class CoreTests(unittest.TestCase):
         data, meta = pipeline.load_prepared(cfg)
         test_ids = set(data["test_indices"])
         calls = [set(call.args[4]) for call in observed.call_args_list]
-        assert sum(bool(ids & test_ids) for ids in calls) == 1 and calls[-1] == test_ids
+        assert len(calls) == 4 and sum(bool(ids & test_ids) for ids in calls) == 1 and calls[-1] == test_ids
         summary = json.loads((work / "cross_validation/summary.json").read_text())
         assert len(summary["folds"]) == 3 and not summary["outer_test_used"]
-        assert json.loads((work / "training_history.json").read_text())[-1]["epoch"] == summary["refit_epochs"]
+        epochs = cfg["training"]["epochs"]
+        assert summary["refit_epochs"] == epochs
+        for fold in summary["folds"]:
+            assert fold["epochs"] == epochs
+        history = json.loads((work / "training_history.json").read_text())
+        assert [row["epoch"] for row in history] == list(range(1, epochs + 1))
+        self.assertAlmostEqual(history[-1]["learning_rate"],
+                               cfg["training"]["learning_rate"] * cfg["training"]["min_lr_ratio"])
+        assert all(row["regularization"] == 0 for row in history)
         with np.load(work / "cross_validation/oof.npz") as oof:
             assert set(oof["node_indices"]) == set(data["development_indices"])
             assert not set(oof["node_indices"]) & test_ids

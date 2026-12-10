@@ -10,6 +10,7 @@ from .preprocess import clr
 
 
 def make_demo(folder, config_template, epochs=3):
+    cfg = yaml.safe_load(Path(config_template).read_text(encoding="utf-8"))
     folder = Path(folder).resolve()
     folder.mkdir(parents=True, exist_ok=False)
     private = folder / "private"
@@ -26,15 +27,15 @@ def make_demo(folder, config_template, epochs=3):
             positive[rr * side + cc] = 1
     distance = cKDTree(np.column_stack((x[positive == 1], y[positive == 1]))).query(np.column_stack((x, y)))[0]
     signal = np.exp(-distance / 1200)
-    chemistry = clr(np.exp(np.column_stack((signal + rng.normal(0, .1, len(x)),
-                                            .7 * signal + rng.normal(0, .1, len(x)),
-                                            rng.normal(0, 1, len(x))))))
+    chemistry_names = cfg["features"]["geochemistry"]
+    log_assays = rng.normal(0, .3, (len(x), len(chemistry_names)))
+    log_assays += signal[:, None] * np.linspace(1., 0., len(chemistry_names))
+    chemistry = clr(np.exp(log_assays))
     frame = pd.DataFrame(dict(node_id=[f"synthetic_{i}" for i in range(len(x))], row=row, col=col,
                               known_positive=positive, stratigraphic_age=col // 10,
-                              geochem_1_clr=chemistry[:, 0], geochem_2_clr=chemistry[:, 1],
-                              geochem_3_clr=chemistry[:, 2],
                               aeromagnetic_F3=signal + rng.normal(0, .2, len(x)),
                               distance_to_intrusion_m=np.abs(x - 20000)))
+    frame[chemistry_names] = chemistry
     frame.to_csv(private / "nodes.csv", index=False)
     with rasterio.open(private / "grid.tif", "w", driver="GTiff", height=side, width=side,
                        count=1, dtype="uint8", crs="EPSG:3857", nodata=0,
@@ -48,10 +49,11 @@ def make_demo(folder, config_template, epochs=3):
             dict(id="synthetic_body_A", wkt="POLYGON ((0 0, 20000 0, 20000 40000, 0 40000, 0 0))"),
             dict(id="synthetic_body_B", wkt="POLYGON ((20000 0, 40000 0, 40000 40000, 20000 40000, 20000 0))")])
     (private / "geology.local.yaml").write_text(yaml.safe_dump(geology), encoding="utf-8")
-    cfg = yaml.safe_load(Path(config_template).read_text(encoding="utf-8"))
     cfg["paths"] = dict(nodes="private/nodes.csv", template="private/grid.tif",
                          geology="private/geology.local.yaml", work="run")
-    cfg["training"].update(epochs=int(epochs), device="cpu")
+    cfg["sampling"]["test_positive_centers"] = None
+    demo_warmup = min(int(cfg["training"].get("warmup_epochs", 0)), int(epochs) // 3)
+    cfg["training"].update(epochs=int(epochs), warmup_epochs=demo_warmup, device="cpu")
     path = folder / "demo.local.yaml"
     path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
     return path

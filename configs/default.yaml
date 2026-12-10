@@ -6,9 +6,20 @@ paths:
   work: ../outputs/run
 
 features:
-  continuous: [geochem_1_clr, geochem_2_clr, geochem_3_clr, aeromagnetic_F3, distance_to_intrusion_m]
+  # Map the 33 retained assays to these columns or rename both lists to match your data.
+  continuous: [geochem_1_clr, geochem_2_clr, geochem_3_clr, geochem_4_clr, geochem_5_clr, geochem_6_clr,
+               geochem_7_clr, geochem_8_clr, geochem_9_clr, geochem_10_clr, geochem_11_clr, geochem_12_clr,
+               geochem_13_clr, geochem_14_clr, geochem_15_clr, geochem_16_clr, geochem_17_clr, geochem_18_clr,
+               geochem_19_clr, geochem_20_clr, geochem_21_clr, geochem_22_clr, geochem_23_clr, geochem_24_clr,
+               geochem_25_clr, geochem_26_clr, geochem_27_clr, geochem_28_clr, geochem_29_clr, geochem_30_clr,
+               geochem_31_clr, geochem_32_clr, geochem_33_clr, aeromagnetic_F3, distance_to_intrusion_m]
   categorical: [stratigraphic_age]
-  geochemistry: [geochem_1_clr, geochem_2_clr, geochem_3_clr]
+  geochemistry: [geochem_1_clr, geochem_2_clr, geochem_3_clr, geochem_4_clr, geochem_5_clr, geochem_6_clr,
+                 geochem_7_clr, geochem_8_clr, geochem_9_clr, geochem_10_clr, geochem_11_clr, geochem_12_clr,
+                 geochem_13_clr, geochem_14_clr, geochem_15_clr, geochem_16_clr, geochem_17_clr, geochem_18_clr,
+                 geochem_19_clr, geochem_20_clr, geochem_21_clr, geochem_22_clr, geochem_23_clr, geochem_24_clr,
+                 geochem_25_clr, geochem_26_clr, geochem_27_clr, geochem_28_clr, geochem_29_clr, geochem_30_clr,
+                 geochem_31_clr, geochem_32_clr, geochem_33_clr]
   aeromagnetic: aeromagnetic_F3
   # CLR is optional; leave [] if your input columns are already CLR values.
   clr: []
@@ -41,8 +52,9 @@ sampling:
   exclusion_buffer_m: 3000.0
   minimum_negative_spacing_cells: 3
   test_fraction: 0.2
-  # null: round(test_fraction * number of positive centers).
-  test_positive_centers: null
+  # For 67 centers this yields 53 development / 14 test centers per class.
+  # Set null to select the test count from test_fraction in a different study.
+  test_positive_centers: 14
 
 model:
   dropout: 0.3
@@ -61,13 +73,14 @@ model:
 training:
   seed: 42
   device: cpu
-  epochs: 200
-  patience: 30
-  learning_rate: 0.0003
-  weight_decay: 0.01
-  spline_l1: 0.006
-  spline_smoothness: 0.000001
-  label_smoothing: 0.1
+  epochs: 400
+  warmup_epochs: 30
+  min_lr_ratio: 0.005
+  learning_rate: 0.000277
+  weight_decay: 0.00987
+  spline_l1: 0.0
+  spline_smoothness: 0.0
+  label_smoothing: 0.0
   clip_grad_norm: 1.0
   batch_size: 256
   inference_batch_size: 1024

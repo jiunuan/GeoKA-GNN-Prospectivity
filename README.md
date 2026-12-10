@@ -10,12 +10,12 @@ tables, fitted weights and numerical experiment outputs are not distributed.
 
 ## Model architecture
 
-**Overall framework.** Multi-source geoscience features and spatial/geological
+**Overall framework (paper Figure 1).** Multi-source geoscience features and spatial/geological
 relations feed GeoKA-GNN for mineral prospectivity mapping.
 
 ![Overall framework of GeoKA-GNN](docs/figures/geoka-gnn-framework.jpg)
 
-**KAN relation encoding and propagation.** Node-pair features and edge attributes
+**KAN relation encoding and propagation (paper Figure 3).** Node-pair features and edge attributes
 support relation encoding, attention, gated message aggregation and residual updates.
 
 ![KAN relation encoding and propagation in GeoKA-GNN](docs/figures/geoka-gnn-relation-encoding-propagation.jpg)
@@ -50,8 +50,8 @@ python -m relation_kagat.cli predict --config configs/private.local.yaml
 
 `train` automatically runs or verifies and reuses completed cross-validation, so
 the separate `cross-validate` command is optional. Preparation, CV and checkpoints
-are bound to the joint-relation and OOF-threshold protocol. Start a fresh run:
-previous independent-channel caches and checkpoints cannot be loaded directly.
+are bound to the configuration and training recipe. Use a fresh run directory
+when switching to the updated defaults.
 
 ## Preprocessing and three-fold protocol
 
@@ -63,22 +63,30 @@ previous independent-channel caches and checkpoints cannot be loaded directly.
   then try 5 km with the same minimum. Unsupported targets remain NaN; there
   is no nearest-neighbor fill. `interpolate_assays` consumes the configured
   `preprocessing` recipe. `prepare` starts from the resulting aligned node table.
-- Fit median, IQR and category vocabularies independently on each training fold.
-  Degenerate IQR falls back to training standard deviation, then 1. Missing
-  standardized values become zero. Three indicators record chemistry missing
-  fraction, complete chemistry availability, and missing aeromagnetics.
+- The default input layout has 39 columns, including 33 chemistry columns,
+  aeromagnetic anomaly, distance to an igneous body, stratigraphic age and three
+  computed missingness indicators. Map local assay columns to `geochem_1_clr`
+  through `geochem_33_clr` or rename those columns in the local configuration.
+- Fit feature-wise medians, IQRs and category vocabularies on each training fold.
+  Degenerate IQR falls back to training standard deviation, then 1. Impute each
+  missing entry with its training median before scaling, and keep other observed
+  values in that node. Compute all missingness indicators before imputation.
 - Split centers before expanding each into its 3x3 neighborhood. Positive
   centers with overlapping expansions stay in the same component. Background
   centers are at least 3 km from every supplied positive center, at least three
   cells apart in Chebyshev distance, with complete nonoverlapping patches.
   Seed 137 fixes the single 1:1 center-level sample set in `samples.json`.
-- Freeze an outer test holdout. Assign development positive components to three
+- Hold out 14 test centers per class by default, leaving 53 development centers
+  per class when 67 positive centers are supplied. Change `test_positive_centers`
+  for other datasets or set it to `null` to use `test_fraction`. Assign development positive components to three
   approximately balanced folds; use shuffled three-fold KFold for background
   centers with a fixed seed. Each development node is validated exactly once;
   the outer test belongs to no development fold.
-- Choose each fold's checkpoint by its validation AUC. Round the median of the
-  three best epochs and refit on all development samples for that fixed duration.
-  Pool the three validation folds' OOF raw scores and maximize Youden's index,
+- Train each development fold and the final refit for 400 epochs by default with
+  AdamW, BCE, weight decay `9.87e-3` and a peak learning rate of `2.77e-4`. Train
+  with 30 epochs of linear warmup, followed by cosine decay to 0.5% of the peak.
+  The warmup length and final learning-rate ratio are configurable.
+- Pool the raw OOF scores from the three final fold checkpoints and maximize Youden's index,
   sensitivity + specificity - 1, to select the classification threshold. Ties use
   the higher finite cutoff, with classification by score >= cutoff. Lock the
   threshold before final refitting and save it with the checkpoint. Evaluate the
@@ -133,7 +141,8 @@ The same cutoff is saved as `classification_threshold` in `model.pt` and
 `threshold` in `test_metrics.json`.
 
 `predict` checks full-domain raw scores, writes an area-percentile map, then
-reopens the GeoTIFF and audits its actual values. Separate CSV/JSON files include
+reopens the GeoTIFF and audits its actual values. The template mask defines valid
+cells and preserves gaps within the study area as NoData. Separate CSV/JSON files include
 min/P05/P25/median/P75/P90/P95/max and area fractions at fixed audit levels
 0.5, 0.8 and 0.9. These levels summarize the score distribution. The Youden
 cutoff applies to sample classification on raw sigmoid scores. A failed gate

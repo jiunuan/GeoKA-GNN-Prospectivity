@@ -1,6 +1,7 @@
 """Prepare, three-fold development CV, final refit, held-out test and map audit."""
 import hashlib
 import json
+import math
 import os
 import random
 from pathlib import Path
@@ -15,6 +16,7 @@ from .quality import export_percentile, write_json
 from .sampling import fixed_samples
 
 SCHEMA = "geoka_joint_four_relations_oof_youden"
+FIT_PROTOCOL = "fixed_epochs_warmup_cosine_featurewise_imputation"
 THRESHOLD_RULE = "maximize_pooled_three_fold_OOF_Youden_J"
 INPUT_KEYS = ["nodes", "template", "geology"]
 
@@ -76,8 +78,6 @@ def prepare(cfg):
         write_json(work / "prepared_metadata.json", dict(
             schema=SCHEMA, continuous_count=len(cfg["features"]["continuous"]),
             cardinalities=cardinalities, folds=folds, missing_count=3,
-            geochemistry_indices=[cfg["features"]["continuous"].index(name)
-                                  for name in cfg["features"]["geochemistry"]],
             edge_names=EDGE_NAMES, features=cfg["features"], graph=cfg["graph"], sampling=cfg["sampling"],
             inputs_sha256={key: sha256(cfg["paths"][key]) for key in INPUT_KEYS},
             artifacts_sha256={name: sha256(work / name) for name in
@@ -157,10 +157,16 @@ def _training_signature(options):
 
 
 def _seed(options):
-    if any(int(options[k]) < 1 for k in ["epochs", "patience", "batch_size", "inference_batch_size"]):
+    if any(int(options[k]) < 1 for k in ["epochs", "batch_size", "inference_batch_size"]):
         raise ValueError("Training counts must be positive")
-    if not 0 <= options["label_smoothing"] < 1:
+    if not 0 <= options.get("label_smoothing", 0.) < 1:
         raise ValueError("label_smoothing must be in [0, 1)")
+    if not 0 <= int(options.get("warmup_epochs", 0)) < int(options["epochs"]):
+        raise ValueError("warmup_epochs must be nonnegative and less than epochs")
+    if not 0 <= options.get("min_lr_ratio", .005) <= 1:
+        raise ValueError("min_lr_ratio must be in [0, 1]")
+    if not math.isfinite(options["learning_rate"]) or options["learning_rate"] <= 0:
+        raise ValueError("learning_rate must be finite and positive")
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     random.seed(int(options["seed"]))
     np.random.seed(int(options["seed"]))
@@ -169,21 +175,39 @@ def _seed(options):
 
 
 def _model(meta, settings, device):
-    return RelationKAGAT(meta["continuous_count"], meta["cardinalities"], settings,
-                        meta["geochemistry_indices"]).to(device)
+    return RelationKAGAT(meta["continuous_count"], meta["cardinalities"], settings).to(device)
 
 
-def _fit(data, meta, cfg, train_indices, validation_indices, epochs, label):
+def _epoch_learning_rate(peak_lr, epoch, epochs, warmup_epochs, min_lr_ratio):
+    """Linearly reach the peak, then cosine-decay to the floor at the final update."""
+    if epoch <= warmup_epochs:
+        return peak_lr * epoch / warmup_epochs
+    decay_start = max(1, warmup_epochs)
+    progress = (epoch - decay_start) / max(1, epochs - decay_start)
+    cosine = .5 * (1 + math.cos(math.pi * progress))
+    return peak_lr * (min_lr_ratio + (1 - min_lr_ratio) * cosine)
+
+
+def _fit(data, meta, cfg, train_indices, label):
     options = cfg["training"]
     _seed(options)
+    epochs = int(options["epochs"])
+    warmup_epochs = int(options.get("warmup_epochs", 0))
+    min_lr_ratio = options.get("min_lr_ratio", .005)
+    peak_lr = options["learning_rate"]
+    smoothing = options.get("label_smoothing", 0.)
+    spline_l1, spline_smoothness = options.get("spline_l1", 0.), options.get("spline_smoothness", 0.)
     device = torch.device(options["device"])
     x, edges, attrs = tensors(data, device)
     labels = torch.as_tensor(data["labels"], device=device)
     model = _model(meta, cfg["model"], device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=options["learning_rate"], weight_decay=options["weight_decay"])
-    best_auc, best_state, stale, history, best_epoch = -1., None, 0, [], 0
+    optimizer = torch.optim.AdamW(model.parameters(), lr=peak_lr, weight_decay=options["weight_decay"])
+    history = []
     rng = np.random.default_rng(int(options["seed"]))
-    for epoch in range(1, int(epochs) + 1):
+    for epoch in range(1, epochs + 1):
+        lr = _epoch_learning_rate(peak_lr, epoch, epochs, warmup_epochs, min_lr_ratio)
+        for group in optimizer.param_groups:
+            group["lr"] = lr
         model.train()
         order = rng.permutation(train_indices)
         total_loss = 0.
@@ -193,42 +217,29 @@ def _fit(data, meta, cfg, train_indices, validation_indices, epochs, label):
             xx, ee, aa, selected = target_subgraph(x, edges, attrs, ids)
             logits = model(xx, ee, aa)[selected]
             truth = labels[torch.as_tensor(ids, device=device)]
-            truth = truth * (1 - options["label_smoothing"]) + .5 * options["label_smoothing"]
+            if smoothing:
+                truth = truth * (1 - smoothing) + .5 * smoothing
             loss = torch.nn.functional.binary_cross_entropy_with_logits(logits, truth, reduction="sum") / len(order)
             if not torch.isfinite(loss):
                 raise ValueError("Nonfinite training loss")
             loss.backward()
             total_loss += float(loss.detach())
-        l1, smooth = model.regularization()
-        penalty = options["spline_l1"] * l1 + options["spline_smoothness"] * smooth
-        penalty.backward()
+        regularization = 0.
+        if spline_l1 or spline_smoothness:
+            l1, smooth = model.regularization()
+            penalty = spline_l1 * l1 + spline_smoothness * smooth
+            penalty.backward()
+            regularization = float(penalty.detach())
         torch.nn.utils.clip_grad_norm_(model.parameters(), options["clip_grad_norm"], error_if_nonfinite=True)
         optimizer.step()
-        row = dict(epoch=epoch, loss=total_loss, regularization=float(penalty.detach()))
-        improved = validation_indices is None
-        if validation_indices is not None:
-            logits = predict_logits(model, x, edges, attrs, validation_indices, options["inference_batch_size"])
-            row["validation_AUC"] = float(roc_auc_score(data["labels"][validation_indices], raw_scores(logits)))
-            improved = row["validation_AUC"] > best_auc
-            if improved:
-                best_auc = row["validation_AUC"]
-        history.append(row)
-        if improved:
-            best_epoch, stale = epoch, 0
-            best_state = {key: value.detach().cpu().clone() for key, value in model.state_dict().items()}
-        else:
-            stale += 1
-        if epoch == 1 or epoch % 10 == 0:
-            print(f"{label} epoch={epoch} loss={total_loss:.5f}" +
-                  (f" validation_AUC={row['validation_AUC']:.4f}" if validation_indices is not None else ""), flush=True)
-        if validation_indices is not None and stale >= options["patience"]:
-            break
-    model.load_state_dict(best_state)
-    return model, history, best_epoch
+        history.append(dict(epoch=epoch, loss=total_loss, regularization=regularization, learning_rate=lr))
+        if epoch == 1 or epoch % 10 == 0 or epoch == epochs:
+            print(f"{label} epoch={epoch} loss={total_loss:.5f} lr={lr:.6g}", flush=True)
+    return model, history
 
 
 def _binding(cfg, work):
-    return dict(method=SCHEMA, threshold_rule=THRESHOLD_RULE,
+    return dict(method=SCHEMA, fit_protocol=FIT_PROTOCOL, threshold_rule=THRESHOLD_RULE,
                 model_settings=cfg["model"], training_settings=_training_signature(cfg["training"]),
                 prepared_sha256=sha256(work / "prepared.npz"),
                 metadata_sha256=sha256(work / "prepared_metadata.json"))
@@ -266,14 +277,13 @@ def cross_validate(cfg):
             fold_data = dict(data, x=data[f"{name}_x"])
             fold_meta = dict(meta, cardinalities=fold["cardinalities"])
             train_ids, valid_ids = data[f"{name}_train"], data[f"{name}_validation"]
-            model, history, epoch = _fit(fold_data, fold_meta, cfg, train_ids, valid_ids,
-                                         cfg["training"]["epochs"], name)
+            model, history = _fit(fold_data, fold_meta, cfg, train_ids, name)
             x, edges, attrs = tensors(fold_data, torch.device(cfg["training"]["device"]))
             logits = predict_logits(model, x, edges, attrs, valid_ids, cfg["training"]["inference_batch_size"])
             if np.isfinite(oof[valid_ids]).any():
                 raise ValueError("Duplicate OOF validation nodes")
             oof[valid_ids] = logits.numpy()
-            results.append(dict(number=fold["number"], best_epoch=epoch, train_nodes=len(train_ids),
+            results.append(dict(number=fold["number"], epochs=len(history), train_nodes=len(train_ids),
                                 validation_nodes=len(valid_ids)))
             torch.save(dict(state_dict={key: value.detach().cpu() for key, value in model.state_dict().items()},
                             fold=fold["number"], cardinalities=fold["cardinalities"],
@@ -299,8 +309,7 @@ def cross_validate(cfg):
         result = dict(binding=_binding(cfg, work), folds=results, mean_fold_AUC=float(np.mean(auc)),
                       std_fold_AUC=float(np.std(auc)), threshold_selection=selection,
                       pooled_OOF_metrics=metrics(data["labels"][dev], oof[dev], threshold),
-                      refit_epochs=max(1, int(np.rint(np.median([fold["best_epoch"] for fold in results])))),
-                      refit_rule="rounded_median_best_epoch_across_three_development_folds",
+                      refit_epochs=int(cfg["training"]["epochs"]), refit_rule="fixed_configured_epoch_count",
                       outer_test_used=False,
                       artifacts_sha256={name: sha256(folder / name) for name in artifacts})
         write_json(folder / "summary.json", result)
@@ -319,21 +328,19 @@ def train(cfg):
         cv = cross_validate(cfg)
         status(work, "train", "running")
         data, meta = load_prepared(cfg)
-        # Refit on all development nodes for a CV-chosen fixed number of epochs.
-        # Neither early stopping nor epoch selection consults the outer test.
-        model, history, epoch = _fit(data, meta, cfg, data["development_indices"], None,
-                                     cv["refit_epochs"], "final")
+        model, history = _fit(data, meta, cfg, data["development_indices"], "final")
+        epochs = len(history)
         x, edges, attrs = tensors(data, torch.device(cfg["training"]["device"]))
         logits = predict_logits(model, x, edges, attrs, data["test_indices"], cfg["training"]["inference_batch_size"])
         threshold = cv["threshold_selection"]["threshold"]
         result = metrics(data["labels"][data["test_indices"]], logits, threshold)
         result["threshold_selection_rule"] = THRESHOLD_RULE
         torch.save(dict(state_dict={key: value.detach().cpu() for key, value in model.state_dict().items()},
-                        binding=_binding(cfg, work), best_epoch=epoch, classification_threshold=threshold,
+                        binding=_binding(cfg, work), epochs=epochs, classification_threshold=threshold,
                         cv_summary_sha256=sha256(work / "cross_validation/summary.json")), work / "model.pt")
         write_json(work / "training_history.json", history)
         write_json(work / "test_metrics.json", result)
-        status(work, "train", "trained", refit_epochs=epoch, outer_test_evaluated_once=True,
+        status(work, "train", "trained", refit_epochs=epochs, outer_test_evaluated_once=True,
                note="Raster release gate has not yet run")
         return result
     except Exception as error:
