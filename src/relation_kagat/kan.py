@@ -12,6 +12,8 @@ from torch.nn import functional as F
 class KANLinear(nn.Module):
     """使用固定网格和三次 B-spline 基函数的 KANLinear。"""
 
+    _version = 2
+
     def __init__(
         self,
         in_features: int,
@@ -56,12 +58,30 @@ class KANLinear(nn.Module):
         self.spline_weight = nn.Parameter(
             torch.empty(self.out_features, self.in_features, basis_count)
         )
+        self.spline_branch_weight = nn.Parameter(torch.empty_like(self.base_weight))
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
-        """初始化基础线性权重和 B-spline 系数。"""
+        """初始化 SiLU 权重、B-spline 系数和样条分支权重。"""
         nn.init.kaiming_uniform_(self.base_weight, a=math.sqrt(5))
         nn.init.normal_(self.spline_weight, mean=0.0, std=0.01)
+        nn.init.ones_(self.spline_branch_weight)
+
+    @property
+    def scaled_spline_weight(self) -> torch.Tensor:
+        """Return the effective coefficients w_s * c_k of each connection."""
+        return self.spline_branch_weight.unsqueeze(-1) * self.spline_weight
+
+    def _load_from_state_dict(
+        self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs,
+    ):
+        branch_key = prefix + "spline_branch_weight"
+        if (local_metadata.get("version", 1) < 2 and branch_key not in state_dict
+                and prefix + "spline_weight" in state_dict):
+            state_dict[branch_key] = torch.ones_like(self.spline_branch_weight)
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs,
+        )
 
     def b_splines(self, inputs: torch.Tensor) -> torch.Tensor:
         """计算输入最后一维上的 Cox-de Boor B-spline 基函数。"""
@@ -102,7 +122,7 @@ class KANLinear(nn.Module):
             -1,
             self.in_features * (self.grid_size + self.spline_order),
         )
-        spline_weight = self.spline_weight.reshape(
+        spline_weight = self.scaled_spline_weight.reshape(
             self.out_features,
             -1,
         )
@@ -114,9 +134,9 @@ class KANLinear(nn.Module):
 
 
 def spline_l1_penalty(module: nn.Module) -> torch.Tensor:
-    """汇总模型中全部样条系数的平均 L1 惩罚。"""
+    """汇总模型中全部加权样条系数的平均 L1 惩罚。"""
     penalties = [
-        child.spline_weight.abs().mean()
+        child.scaled_spline_weight.abs().mean()
         for child in module.modules()
         if isinstance(child, KANLinear)
     ]

@@ -40,7 +40,8 @@ the original joint relation, attention and message functions with a four-column
 interface. A separate regression evaluates the paper's neighbor sum directly,
 including soft gates, multiple incoming edges, isolated nodes and the residual
 LayerNorm update. There are eight KAN modules and no independent geological
-residual channels. These are method checks, not historical checkpoint replays.
+residual channels. The KAN branch weights are initialized to $w_s=1$ in the
+source comparison, which matches the spline branch in the original implementation.
 
 上述对照覆盖预处理、抽样、三折索引、几何关系及论文统一关系编码和聚合计算。
 公开默认特征数量和可调训练配置由使用者按数据设置，不声称人工演示复现正文或附录中的历史指标、参数量及计时。
@@ -64,7 +65,8 @@ development summaries. Raw-score thresholds do not apply to area-percentile maps
 
 ## Regression coverage
 
-- B-splines against SciPy and finite gradients.
+- B-splines against SciPy, per-connection spline scaling and optimizer updates.
+- Legacy checkpoint loading with unit spline branch weights and rejection of legacy CV reuse for new training.
 - Full-graph versus exact one-hop target inference, including isolated nodes.
 - Per-fold fitting; held-out extreme values and unseen categories do not change
   training preprocessing; degenerate IQR and all-missing training columns.

@@ -103,8 +103,9 @@ class RelationKAGAT(nn.Module):
             if isinstance(layer, KANLinear):
                 scale = self.regularization_scale if name in {
                     "relation_first", "relation_second", "edge_selector"} else 1.0
-                l1.append(scale * layer.spline_weight.abs().mean())
-                smooth.append(scale * torch.diff(layer.spline_weight, n=2, dim=-1).square().mean())
+                coefficients = layer.scaled_spline_weight
+                l1.append(scale * coefficients.abs().mean())
+                smooth.append(scale * torch.diff(coefficients, n=2, dim=-1).square().mean())
         return torch.stack(l1).sum(), torch.stack(smooth).sum()
 
 

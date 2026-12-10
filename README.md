@@ -124,6 +124,11 @@ sigmoid gate and the neighbor-message KAN. Sum messages weighted by attention
 times the soft gate, apply the update KAN, add the node residual and apply
 LayerNorm. Two node-encoding layers, two relation-encoding layers, the edge gate,
 message, update and prediction head give eight KAN modules.
+In each module, Eq. (5) gives every input-to-output connection a learnable
+SiLU weight $w_b$ and a learnable spline branch weight $w_s$. The latter is
+initialized to 1 and scales the sum of cubic B-spline basis functions weighted
+by the learnable coefficients $c_k$. When enabled, spline regularization acts
+on the effective coefficients $w_s c_k$.
 Defaults retain dropout 0.3, hidden width 16, two heads, grid
 size 3 and cubic splines. See the configuration for every setting.
 
@@ -133,6 +138,9 @@ Runs save fold-specific preprocessing, three CV checkpoints, OOF scores, fold
 mean/standard deviation, the final checkpoint and outer-test metrics. SHA-256
 binds inputs, samples, preparation, CV artifacts and the final checkpoint.
 Changed configurations require a new run directory.
+Existing checkpoints from the preceding training protocol can be used for
+prediction with $w_s=1$. To train with learnable $w_s$, use a new run directory
+so that the three folds and the final model use the same architecture.
 
 Both `cross-validate` and `train` print the selected classification threshold.
 In the run directory, `cross_validation/threshold_selection.json` records the

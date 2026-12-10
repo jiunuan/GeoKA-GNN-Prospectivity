@@ -16,7 +16,8 @@ from .quality import export_percentile, write_json
 from .sampling import fixed_samples
 
 SCHEMA = "geoka_joint_four_relations_oof_youden"
-FIT_PROTOCOL = "fixed_epochs_warmup_cosine_featurewise_imputation"
+LEGACY_FIT_PROTOCOL = "fixed_epochs_warmup_cosine_featurewise_imputation"
+FIT_PROTOCOL = "fixed_epochs_warmup_cosine_featurewise_imputation_learned_spline_branch_weight"
 THRESHOLD_RULE = "maximize_pooled_three_fold_OOF_Youden_J"
 INPUT_KEYS = ["nodes", "template", "geology"]
 
@@ -238,17 +239,17 @@ def _fit(data, meta, cfg, train_indices, label):
     return model, history
 
 
-def _binding(cfg, work):
-    return dict(method=SCHEMA, fit_protocol=FIT_PROTOCOL, threshold_rule=THRESHOLD_RULE,
+def _binding(cfg, work, *, fit_protocol=FIT_PROTOCOL):
+    return dict(method=SCHEMA, fit_protocol=fit_protocol, threshold_rule=THRESHOLD_RULE,
                 model_settings=cfg["model"], training_settings=_training_signature(cfg["training"]),
                 prepared_sha256=sha256(work / "prepared.npz"),
                 metadata_sha256=sha256(work / "prepared_metadata.json"))
 
 
-def _read_cv(cfg, work):
+def _read_cv(cfg, work, *, fit_protocol=FIT_PROTOCOL):
     folder = work / "cross_validation"
     result = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
-    if result["binding"] != _binding(cfg, work):
+    if result["binding"] != _binding(cfg, work, fit_protocol=fit_protocol):
         raise ValueError("Cross-validation/input/configuration mismatch; use a fresh work directory")
     for name, digest in result["artifacts_sha256"].items():
         if sha256(folder / name) != digest:
@@ -285,7 +286,7 @@ def cross_validate(cfg):
             oof[valid_ids] = logits.numpy()
             results.append(dict(number=fold["number"], epochs=len(history), train_nodes=len(train_ids),
                                 validation_nodes=len(valid_ids)))
-            torch.save(dict(state_dict={key: value.detach().cpu() for key, value in model.state_dict().items()},
+            torch.save(dict(state_dict=model.cpu().state_dict(),
                             fold=fold["number"], cardinalities=fold["cardinalities"],
                             binding=_binding(cfg, work)), folder / f"{name}.pt")
             write_json(folder / f"{name}_history.json", history)
@@ -335,7 +336,7 @@ def train(cfg):
         threshold = cv["threshold_selection"]["threshold"]
         result = metrics(data["labels"][data["test_indices"]], logits, threshold)
         result["threshold_selection_rule"] = THRESHOLD_RULE
-        torch.save(dict(state_dict={key: value.detach().cpu() for key, value in model.state_dict().items()},
+        torch.save(dict(state_dict=model.cpu().state_dict(),
                         binding=_binding(cfg, work), epochs=epochs, classification_threshold=threshold,
                         cv_summary_sha256=sha256(work / "cross_validation/summary.json")), work / "model.pt")
         write_json(work / "training_history.json", history)
@@ -355,10 +356,13 @@ def predict(cfg):
     status(work, "predict", "running")
     try:
         data, meta = load_prepared(cfg)
-        cv = _read_cv(cfg, work)
         checkpoint = torch.load(work / "model.pt", map_location="cpu", weights_only=True)
-        if (checkpoint["binding"] != _binding(cfg, work) or checkpoint["cv_summary_sha256"] !=
-                sha256(work / "cross_validation/summary.json") or
+        fit_protocol = checkpoint["binding"].get("fit_protocol")
+        if fit_protocol not in (FIT_PROTOCOL, LEGACY_FIT_PROTOCOL):
+            raise ValueError("Unsupported checkpoint training protocol")
+        cv = _read_cv(cfg, work, fit_protocol=fit_protocol)
+        if (checkpoint["binding"] != _binding(cfg, work, fit_protocol=fit_protocol) or
+                checkpoint["cv_summary_sha256"] != sha256(work / "cross_validation/summary.json") or
                 checkpoint.get("classification_threshold") != cv["threshold_selection"]["threshold"]):
             raise ValueError("Checkpoint/input/configuration mismatch")
         device = torch.device(cfg["training"]["device"])

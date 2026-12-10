@@ -45,6 +45,40 @@ class CoreTests(unittest.TestCase):
         layer(x).square().sum().backward()
         assert torch.isfinite(x.grad).all() and x.grad.abs().sum() > 0
 
+    def test_spline_branch_weight_scales_each_connection_and_learns(self):
+        layer = KANLinear(2, 2, grid_size=3)
+        x = torch.tensor([[-.8, -.4], [.2, .7]])
+        scales = torch.tensor([[2., 0.], [-1., .5]])
+        coefficients = torch.tensor([[1., 3.], [5., 7.]])
+        torch.testing.assert_close(layer.spline_branch_weight, torch.ones_like(scales))
+        with torch.no_grad():
+            layer.spline_branch_weight.copy_(scales)
+            layer.spline_weight.copy_(coefficients.unsqueeze(-1).expand_as(layer.spline_weight))
+        # The cubic basis sums to one inside the grid, so equal c_k give a constant per connection.
+        base = torch.nn.functional.silu(x) @ layer.base_weight.T
+        expected = base + torch.tensor([2., -1.5])
+        torch.testing.assert_close(layer(x), expected)
+        optimizer = torch.optim.SGD(layer.parameters(), lr=.1)
+        layer(x).sum().backward()
+        torch.testing.assert_close(layer.spline_branch_weight.grad, len(x) * coefficients)
+        optimizer.step()
+        torch.testing.assert_close(layer.spline_branch_weight, scales - .1 * len(x) * coefficients)
+
+    def test_legacy_spline_state_loads_with_unit_branch_weights(self):
+        layer = KANLinear(2, 3)
+        x = torch.tensor([[-.8, -.4], [.2, .7]])
+        state = layer.state_dict()
+        legacy = dict(state)
+        del legacy["spline_branch_weight"]
+        expected = layer(x).detach()
+        with torch.no_grad():
+            layer.spline_branch_weight.fill_(3.)
+        layer.load_state_dict(legacy, strict=True)
+        torch.testing.assert_close(layer(x), expected, rtol=0, atol=0)
+        del state["spline_branch_weight"]
+        with self.assertRaisesRegex(RuntimeError, 'Missing key.*spline_branch_weight'):
+            layer.load_state_dict(state, strict=True)
+
 
     def test_model_full_graph_equals_target_batches_and_backward(self):
         torch.manual_seed(7)
@@ -187,7 +221,7 @@ class CoreTests(unittest.TestCase):
         assert len(extracted) == 100
 
 
-    def check_training_and_release_status(self, saturated):
+    def check_training_and_release_status(self, saturated, *, legacy=False):
         tmp_path = self.tmp_path
         path = make_demo(tmp_path / "demo", ROOT / "configs/default.yaml", 2)
         cfg = pipeline.load_config(path)
@@ -217,12 +251,35 @@ class CoreTests(unittest.TestCase):
         assert summary["threshold_selection"] == chosen
         checkpoint = torch.load(work / "model.pt", weights_only=True)
         assert checkpoint["classification_threshold"] == chosen["threshold"]
+        weights = checkpoint["state_dict"]
+        branch_keys = [key for key in weights if key.endswith(".spline_branch_weight")]
+        assert len(branch_keys) == 8
+        assert any((weights[key] != 1.).any() for key in branch_keys)
+        if legacy:
+            # Preserve the fitted function while serializing it in the previous checkpoint format.
+            weights = dict(weights)
+            for key in branch_keys:
+                coefficient_key = key.removesuffix("spline_branch_weight") + "spline_weight"
+                weights[coefficient_key] *= weights.pop(key).unsqueeze(-1)
+            checkpoint["state_dict"] = weights
+            summary_path = work / "cross_validation/summary.json"
+            summary["binding"]["fit_protocol"] = pipeline.LEGACY_FIT_PROTOCOL
+            pipeline.write_json(summary_path, summary)
+            checkpoint["binding"]["fit_protocol"] = pipeline.LEGACY_FIT_PROTOCOL
+            checkpoint["cv_summary_sha256"] = pipeline.sha256(summary_path)
+            torch.save(checkpoint, work / "model.pt")
+            with self.assertRaisesRegex(ValueError, "Cross-validation/input/configuration mismatch"):
+                pipeline.cross_validate(cfg)
         result = json.loads((work / "test_metrics.json").read_text())
         assert result["threshold"] == chosen["threshold"]
         assert json.loads((work / "run_status.json").read_text())["status"] == "trained"
         # Test the publication state machine with controlled scores, independently
         # of the stochastic skill of a two-epoch synthetic model.
         def controlled_logits(model, x, edges, attrs, targets, batch_size):
+            if legacy:
+                for name, weight in model.named_parameters():
+                    if name in branch_keys:
+                        torch.testing.assert_close(weight, torch.ones_like(weight))
             if saturated:
                 return torch.full((len(targets),), 20.)
             scores = torch.linspace(.01, .99, len(targets))
@@ -245,6 +302,9 @@ class CoreTests(unittest.TestCase):
 
     def test_failed_release_status(self):
         self.check_training_and_release_status(True)
+
+    def test_legacy_run_predicts_with_implicit_unit_branch_weights(self):
+        self.check_training_and_release_status(False, legacy=True)
 
 
 if __name__ == "__main__":
