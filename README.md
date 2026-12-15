@@ -15,11 +15,6 @@ relations feed GeoKA-GNN for mineral prospectivity mapping.
 
 ![Overall framework of GeoKA-GNN](docs/figures/geoka-gnn-framework.jpg)
 
-**KAN relation encoding and propagation (paper Figure 3).** Node-pair features and edge attributes
-support relation encoding, attention, gated message aggregation and residual updates.
-
-![KAN relation encoding and propagation in GeoKA-GNN](docs/figures/geoka-gnn-relation-encoding-propagation.jpg)
-
 ## Install and synthetic demo
 
 Use Python 3.11 or later in a separate environment. From the project root:
@@ -166,5 +161,9 @@ Run on the clean source copy:
 python -B tools/check_public_tree.py
 ```
 
-Keep local data, geometries, demo outputs and weights private. The rights holders
-should add author details, the paper citation and a software license for release.
+Keep local data, geometries, demo outputs and weights private. Author details
+and the paper citation are pending.
+
+## License
+
+The source code is released under the [MIT License](LICENSE).

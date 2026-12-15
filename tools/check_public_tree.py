@@ -10,7 +10,8 @@ from pathlib import Path
 import re
 import sys
 
-ROOT_FILES = {"README.md", "README.zh-CN.md", "pyproject.toml", ".gitignore", ".gitattributes", "PUBLICATION_FILES.txt"}
+ROOT_FILES = {"README.md", "README.zh-CN.md", "LICENSE", "pyproject.toml",
+              ".gitignore", ".gitattributes", "PUBLICATION_FILES.txt"}
 PUBLIC_IMAGES = {"docs/figures/geoka-gnn-framework.jpg",
                  "docs/figures/geoka-gnn-relation-encoding-propagation.jpg"}
 PATTERNS = [

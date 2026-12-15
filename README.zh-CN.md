@@ -12,10 +12,6 @@
 
 ![GeoKA-GNN整体框架图](docs/figures/geoka-gnn-framework.jpg)
 
-**KAN 关系编码与传播（论文图 3）。** 节点对特征和边属性经过关系编码、注意力计算、门控消息聚合及残差更新。
-
-![GeoKA-GNN的KAN关系编码与传播](docs/figures/geoka-gnn-relation-encoding-propagation.jpg)
-
 ## 安装与人工数据演示
 
 使用 Python 3.11 及以上版本，在独立环境和项目根目录中执行：
@@ -122,4 +118,8 @@ $w_s$ 初始值为 1，对使用可学习系数 $c_k$ 的样条基函数加权�
 python -B tools/check_public_tree.py
 ```
 
-数据、几何、演示输出和权重留在本地。作者、论文引用及许可证由权利人正式发布时补充。
+数据、几何、演示输出和权重留在本地。作者信息和论文引用待补充。
+
+## 许可证
+
+本仓库的源代码采用 [MIT 许可证](LICENSE) 发布。
