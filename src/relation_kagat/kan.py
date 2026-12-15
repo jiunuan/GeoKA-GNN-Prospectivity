@@ -1,4 +1,4 @@
-"""标准 B-spline KAN 线性层。"""
+"""Standard B-spline KAN linear layer."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from torch.nn import functional as F
 
 
 class KANLinear(nn.Module):
-    """使用固定网格和三次 B-spline 基函数的 KANLinear。"""
+    """KAN linear layer with a fixed grid and cubic B-spline bases by default."""
 
     _version = 2
 
@@ -62,7 +62,7 @@ class KANLinear(nn.Module):
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
-        """初始化 SiLU 权重、B-spline 系数和样条分支权重。"""
+        """Initialize the SiLU weights, B-spline coefficients and spline branch weights."""
         nn.init.kaiming_uniform_(self.base_weight, a=math.sqrt(5))
         nn.init.normal_(self.spline_weight, mean=0.0, std=0.01)
         nn.init.ones_(self.spline_branch_weight)
@@ -84,7 +84,7 @@ class KANLinear(nn.Module):
         )
 
     def b_splines(self, inputs: torch.Tensor) -> torch.Tensor:
-        """计算输入最后一维上的 Cox-de Boor B-spline 基函数。"""
+        """Evaluate the B-spline basis for each input feature using Cox-de Boor recursion."""
         flattened = inputs.reshape(-1, self.in_features)
         values = flattened.unsqueeze(-1)
         grid = self.grid
@@ -111,7 +111,7 @@ class KANLinear(nn.Module):
         )
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
-        """计算 SiLU 基础分支与 B-spline 分支之和。"""
+        """Compute the sum of the SiLU base branch and the B-spline branch."""
         original_shape = inputs.shape[:-1]
         flattened = inputs.reshape(-1, self.in_features)
         base_output = F.linear(
@@ -134,7 +134,7 @@ class KANLinear(nn.Module):
 
 
 def spline_l1_penalty(module: nn.Module) -> torch.Tensor:
-    """汇总模型中全部加权样条系数的平均 L1 惩罚。"""
+    """Sum the mean absolute effective spline coefficients across the model's KAN layers."""
     penalties = [
         child.scaled_spline_weight.abs().mean()
         for child in module.modules()
