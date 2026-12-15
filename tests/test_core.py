@@ -1,4 +1,5 @@
 import json
+from functools import partial
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -19,7 +20,7 @@ from relation_kagat.graph import build_graph
 from relation_kagat.sampling import fixed_samples
 from relation_kagat.quality import audit_values, export_percentile
 from relation_kagat.synthetic import make_demo
-from relation_kagat import pipeline
+from relation_kagat import pipeline, sampling
 
 torch.set_num_threads(1)
 ROOT = Path(__file__).resolve().parents[1]
@@ -181,7 +182,7 @@ class CoreTests(unittest.TestCase):
         second = fixed_samples(frame, cfg["sampling"], manifest)
         assert first == second
         assert len(first["positive_centers"]) == len(first["negative_centers"])
-        assert len(first["folds"]) == 3
+        assert len(first["folds"]) == 5
         development, test = map(set, [first["splits"]["development"], first["splits"]["test"]])
         assert not development & test
         validations = []
@@ -225,16 +226,20 @@ class CoreTests(unittest.TestCase):
         tmp_path = self.tmp_path
         path = make_demo(tmp_path / "demo", ROOT / "configs/default.yaml", 2)
         cfg = pipeline.load_config(path)
-        pipeline.prepare(cfg)
-        with patch.object(pipeline, "predict_logits", wraps=pipeline.predict_logits) as observed:
+        fold_count = 3 if legacy else 5
+        with patch.object(sampling, "CV_FOLDS", fold_count):
+            pipeline.prepare(cfg)
+        load_run = partial(pipeline.load_prepared, fold_count=fold_count)
+        with (patch.object(pipeline, "load_prepared", load_run),
+              patch.object(pipeline, "predict_logits", wraps=pipeline.predict_logits) as observed):
             pipeline.train(cfg)
         work = Path(cfg["paths"]["work"])
-        data, meta = pipeline.load_prepared(cfg)
+        data, _ = load_run(cfg)
         test_ids = set(data["test_indices"])
         calls = [set(call.args[4]) for call in observed.call_args_list]
-        assert len(calls) == 4 and sum(bool(ids & test_ids) for ids in calls) == 1 and calls[-1] == test_ids
+        assert len(calls) == fold_count + 1 and sum(bool(ids & test_ids) for ids in calls) == 1 and calls[-1] == test_ids
         summary = json.loads((work / "cross_validation/summary.json").read_text())
-        assert len(summary["folds"]) == 3 and not summary["outer_test_used"]
+        assert len(summary["folds"]) == fold_count and not summary["outer_test_used"]
         epochs = cfg["training"]["epochs"]
         assert summary["refit_epochs"] == epochs
         for fold in summary["folds"]:
@@ -246,6 +251,7 @@ class CoreTests(unittest.TestCase):
         assert all(row["regularization"] == 0 for row in history)
         with np.load(work / "cross_validation/oof.npz") as oof:
             assert set(oof["node_indices"]) == set(data["development_indices"])
+            assert len(oof["node_indices"]) == len(data["development_indices"])
             assert not set(oof["node_indices"]) & test_ids
             chosen = pipeline.select_youden_threshold(oof["labels"], oof["raw_scores"])
         assert summary["threshold_selection"] == chosen
@@ -263,12 +269,18 @@ class CoreTests(unittest.TestCase):
                 weights[coefficient_key] *= weights.pop(key).unsqueeze(-1)
             checkpoint["state_dict"] = weights
             summary_path = work / "cross_validation/summary.json"
-            summary["binding"]["fit_protocol"] = pipeline.LEGACY_FIT_PROTOCOL
+            legacy_binding = dict(summary["binding"], fit_protocol=pipeline.LEGACY_FIT_PROTOCOL,
+                                  threshold_rule=pipeline.LEGACY_THRESHOLD_RULE)
+            summary["binding"] = legacy_binding
+            summary["threshold_selection"]["rule"] = pipeline.LEGACY_THRESHOLD_RULE
+            selection_path = summary_path.with_name("threshold_selection.json")
+            pipeline.write_json(selection_path, summary["threshold_selection"])
+            summary["artifacts_sha256"][selection_path.name] = pipeline.sha256(selection_path)
             pipeline.write_json(summary_path, summary)
-            checkpoint["binding"]["fit_protocol"] = pipeline.LEGACY_FIT_PROTOCOL
+            checkpoint["binding"] = legacy_binding
             checkpoint["cv_summary_sha256"] = pipeline.sha256(summary_path)
             torch.save(checkpoint, work / "model.pt")
-            with self.assertRaisesRegex(ValueError, "Cross-validation/input/configuration mismatch"):
+            with self.assertRaisesRegex(ValueError, "Expected 5 prepared development folds"):
                 pipeline.cross_validate(cfg)
         result = json.loads((work / "test_metrics.json").read_text())
         assert result["threshold"] == chosen["threshold"]
@@ -303,7 +315,7 @@ class CoreTests(unittest.TestCase):
     def test_failed_release_status(self):
         self.check_training_and_release_status(True)
 
-    def test_legacy_run_predicts_with_implicit_unit_branch_weights(self):
+    def test_legacy_three_fold_run_predicts_with_implicit_unit_branch_weights(self):
         self.check_training_and_release_status(False, legacy=True)
 
 

@@ -15,7 +15,7 @@ from rasterio.transform import from_origin
 from relation_kagat.graph import geological_relations, read_geology
 from relation_kagat.model import RelationKAGAT, predict_logits
 from relation_kagat.preprocess import clr, idw, interpolate_assays, transform_features, read_nodes
-from relation_kagat.sampling import center_components, expand_centers, fixed_samples
+from relation_kagat.sampling import center_components, development_folds, expand_centers, fixed_samples
 from relation_kagat.synthetic import make_demo
 from relation_kagat import pipeline
 
@@ -274,6 +274,8 @@ class MethodTests(unittest.TestCase):
         tiny = pd.DataFrame(dict(row=[1, 3, 5, 20], col=[1, 1, 1, 20]))
         groups = center_components(tiny, [0, 1, 2, 3])
         assert [group.tolist() for group in groups] == [[0, 1, 2], [3]]
+        with self.assertRaisesRegex(ValueError, "5 independent positive components"):
+            development_folds(tiny, np.arange(4), np.arange(5), seed=137)
 
     def test_changed_geology_is_rejected_after_preparation(self):
         path = make_demo(self.root / "demo", ROOT / "configs/default.yaml", 1)

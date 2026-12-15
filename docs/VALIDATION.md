@@ -25,6 +25,9 @@ the original entry points or load original NPZ, GIS or checkpoint files.
 
 ## Original-source numerical comparisons
 
+The optional reference comparison uses three folds to match the original source.
+The current preparation and training pipeline uses five folds.
+
 | Method | Reference source | Synthetic comparison |
 |---|---|---|
 | Assay CLR, invalid sentinel and nonpositive replacement | `data_process/workflow.py:transform_geochemistry` | Maximum absolute difference 0 |
@@ -43,13 +46,13 @@ LayerNorm update. There are eight KAN modules and no independent geological
 residual channels. The KAN branch weights are initialized to $w_s=1$ in the
 source comparison, which matches the spline branch in the original implementation.
 
-上述对照覆盖预处理、抽样、三折索引、几何关系及论文统一关系编码和聚合计算。
+上述对照覆盖预处理、抽样、原项目三折索引、几何关系及论文统一关系编码和聚合计算。新版训练流程采用五折。
 公开默认特征数量和可调训练配置由使用者按数据设置，不声称人工演示复现正文或附录中的历史指标、参数量及计时。
 
 ## Classification threshold
 
 Section 4.1 is implemented by maximizing Youden J over pooled development OOF
-scores from the final checkpoints of the three fixed-duration folds. J is
+scores from the final checkpoints of the five fixed-duration folds. J is
 sensitivity + specificity - 1. Among tied maxima, the highest finite cutoff is selected.
 The prediction rule is score >= cutoff. The chosen threshold and objective are
 saved in `cross_validation/threshold_selection.json` and the CV summary, with the
@@ -66,7 +69,7 @@ development summaries. Raw-score thresholds do not apply to area-percentile maps
 ## Regression coverage
 
 - B-splines against SciPy, per-connection spline scaling and optimizer updates.
-- Legacy checkpoint loading with unit spline branch weights and rejection of legacy CV reuse for new training.
+- Three-fold checkpoint loading for prediction, unit weights for missing spline branches and rejection of three-fold artifacts for five-fold training.
 - Full-graph versus exact one-hop target inference, including isolated nodes.
 - Per-fold fitting; held-out extreme values and unseen categories do not change
   training preprocessing; degenerate IQR and all-missing training columns.
@@ -76,7 +79,7 @@ development summaries. Raw-score thresholds do not apply to area-percentile maps
   exact-point averaging; CLR is applied before interpolation.
 - Endpoint touching versus true crossing, along-fault angle/buffer/arc limits,
   inferred-fault exclusion, strict polygon interior and whole-segment coverage.
-- Every development node validated once; expanded patches do not cross folds;
+- Every development node validated once across five folds; expanded patches do not cross folds;
   the outer test is predicted once after final refit and never during CV.
 - Fixed-duration training and refit use the configured linear warmup and cosine
   learning-rate schedule. Histories record the learning rate used at each update.

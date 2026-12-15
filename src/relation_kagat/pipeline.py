@@ -1,4 +1,4 @@
-"""Prepare, three-fold development CV, final refit, held-out test and map audit."""
+"""Prepare, five-fold development CV, final refit, held-out test and map audit."""
 import hashlib
 import json
 import math
@@ -13,12 +13,13 @@ from .graph import build_graph, read_geology, EDGE_NAMES
 from .model import RelationKAGAT, target_subgraph, predict_logits
 from .preprocess import read_nodes, transform_features
 from .quality import export_percentile, write_json
-from .sampling import fixed_samples
+from .sampling import CV_FOLDS, fixed_samples
 
 SCHEMA = "geoka_joint_four_relations_oof_youden"
 LEGACY_FIT_PROTOCOL = "fixed_epochs_warmup_cosine_featurewise_imputation"
 FIT_PROTOCOL = "fixed_epochs_warmup_cosine_featurewise_imputation_learned_spline_branch_weight"
-THRESHOLD_RULE = "maximize_pooled_three_fold_OOF_Youden_J"
+THRESHOLD_RULE = "maximize_pooled_five_fold_OOF_Youden_J"
+LEGACY_THRESHOLD_RULE = "maximize_pooled_three_fold_OOF_Youden_J"
 INPUT_KEYS = ["nodes", "template", "geology"]
 
 
@@ -83,17 +84,19 @@ def prepare(cfg):
             inputs_sha256={key: sha256(cfg["paths"][key]) for key in INPUT_KEYS},
             artifacts_sha256={name: sha256(work / name) for name in
                               ["prepared.npz", "samples.json", "preprocessing.json"]}))
-        status(work, "prepare", "prepared", nodes=len(frame), directed_edges=edges.shape[1], folds=3)
+        status(work, "prepare", "prepared", nodes=len(frame), directed_edges=edges.shape[1], folds=len(folds))
     except Exception as error:
         status(work, "prepare", "failed", error=str(error))
         raise
 
 
-def load_prepared(cfg):
+def load_prepared(cfg, *, fold_count=CV_FOLDS):
     work = Path(cfg["paths"]["work"])
     metadata = json.loads((work / "prepared_metadata.json").read_text(encoding="utf-8"))
     if metadata.get("schema") != SCHEMA:
         raise ValueError("Incompatible prepared schema; use a fresh work directory")
+    if [fold["number"] for fold in metadata["folds"]] != list(range(fold_count)):
+        raise ValueError(f"Expected {fold_count} prepared development folds; use a fresh work directory")
     for section in ["features", "graph", "sampling"]:
         if cfg[section] != metadata[section]:
             raise ValueError(f"Prepared {section} configuration changed")
@@ -239,23 +242,23 @@ def _fit(data, meta, cfg, train_indices, label):
     return model, history
 
 
-def _binding(cfg, work, *, fit_protocol=FIT_PROTOCOL):
-    return dict(method=SCHEMA, fit_protocol=fit_protocol, threshold_rule=THRESHOLD_RULE,
+def _binding(cfg, work, *, fit_protocol=FIT_PROTOCOL, threshold_rule=THRESHOLD_RULE):
+    return dict(method=SCHEMA, fit_protocol=fit_protocol, threshold_rule=threshold_rule,
                 model_settings=cfg["model"], training_settings=_training_signature(cfg["training"]),
                 prepared_sha256=sha256(work / "prepared.npz"),
                 metadata_sha256=sha256(work / "prepared_metadata.json"))
 
 
-def _read_cv(cfg, work, *, fit_protocol=FIT_PROTOCOL):
+def _read_cv(cfg, work, *, fit_protocol=FIT_PROTOCOL, threshold_rule=THRESHOLD_RULE):
     folder = work / "cross_validation"
     result = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
-    if result["binding"] != _binding(cfg, work, fit_protocol=fit_protocol):
+    if result["binding"] != _binding(cfg, work, fit_protocol=fit_protocol, threshold_rule=threshold_rule):
         raise ValueError("Cross-validation/input/configuration mismatch; use a fresh work directory")
     for name, digest in result["artifacts_sha256"].items():
         if sha256(folder / name) != digest:
             raise ValueError(f"Cross-validation artifact changed: {name}")
     with np.load(folder / "oof.npz", allow_pickle=False) as oof:
-        expected = select_youden_threshold(oof["labels"], oof["raw_scores"])
+        expected = dict(select_youden_threshold(oof["labels"], oof["raw_scores"]), rule=threshold_rule)
     if result.get("threshold_selection") != expected:
         raise ValueError("Cross-validation threshold changed or was not selected from development OOF scores")
     return result
@@ -314,7 +317,7 @@ def cross_validate(cfg):
                       outer_test_used=False,
                       artifacts_sha256={name: sha256(folder / name) for name in artifacts})
         write_json(folder / "summary.json", result)
-        status(work, "cross_validate", "cross_validated", folds=3, refit_epochs=result["refit_epochs"])
+        status(work, "cross_validate", "cross_validated", folds=len(results), refit_epochs=result["refit_epochs"])
         return result
     except Exception as error:
         status(work, "cross_validate", "failed", error=str(error))
@@ -355,13 +358,18 @@ def predict(cfg):
         raise FileExistsError("Existing prediction raster; inspect its status instead of overwriting")
     status(work, "predict", "running")
     try:
-        data, meta = load_prepared(cfg)
         checkpoint = torch.load(work / "model.pt", map_location="cpu", weights_only=True)
         fit_protocol = checkpoint["binding"].get("fit_protocol")
         if fit_protocol not in (FIT_PROTOCOL, LEGACY_FIT_PROTOCOL):
             raise ValueError("Unsupported checkpoint training protocol")
-        cv = _read_cv(cfg, work, fit_protocol=fit_protocol)
-        if (checkpoint["binding"] != _binding(cfg, work, fit_protocol=fit_protocol) or
+        threshold_rule = checkpoint["binding"].get("threshold_rule")
+        if (threshold_rule not in (THRESHOLD_RULE, LEGACY_THRESHOLD_RULE) or
+                (fit_protocol == LEGACY_FIT_PROTOCOL and threshold_rule != LEGACY_THRESHOLD_RULE)):
+            raise ValueError("Unsupported checkpoint threshold rule")
+        fold_count = 3 if threshold_rule == LEGACY_THRESHOLD_RULE else CV_FOLDS
+        data, meta = load_prepared(cfg, fold_count=fold_count)
+        cv = _read_cv(cfg, work, fit_protocol=fit_protocol, threshold_rule=threshold_rule)
+        if (checkpoint["binding"] != _binding(cfg, work, fit_protocol=fit_protocol, threshold_rule=threshold_rule) or
                 checkpoint["cv_summary_sha256"] != sha256(work / "cross_validation/summary.json") or
                 checkpoint.get("classification_threshold") != cv["threshold_selection"]["threshold"]):
             raise ValueError("Checkpoint/input/configuration mismatch")

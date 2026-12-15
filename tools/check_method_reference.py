@@ -25,7 +25,7 @@ from torch_geometric.utils import softmax
 from relation_kagat.graph import geological_relations
 from relation_kagat.model import RelationKAGAT
 from relation_kagat.preprocess import clr, idw, transform_features
-from relation_kagat.sampling import three_folds, _negative_centers
+from relation_kagat.sampling import development_folds, _negative_centers
 
 
 def source_tree(path):
@@ -112,7 +112,7 @@ def check(root):
     np.testing.assert_array_equal(np.sort(actual[12:]), expected_test)
     result["negative_center_partitions_equal"] = True
 
-    # Execute the original inline fold-assignment block, not a rewritten formula.
+    # Run the original three-fold assignment for the historical split comparison.
     path = root / "model/tune_spatial_random_models.py"
     main = next(node for node in source_tree(path).body if isinstance(node, ast.FunctionDef) and node.name == "main")
     def target_name(node):
@@ -122,7 +122,8 @@ def check(root):
     outer = dict(positive_train_centers=positive[:12], negative_train_centers=expected[:12])
     namespace.update(frame=cells, outer=outer, KFold=KFold)
     execute(main.body[start:stop + 1], path, namespace)
-    folds = three_folds(cells, outer["positive_train_centers"], outer["negative_train_centers"], 20261010)
+    folds = development_folds(cells, outer["positive_train_centers"], outer["negative_train_centers"],
+                              20261010, n_splits=3)
     for number, (nt, nv) in enumerate(namespace["negative_folds"]):
         pv = np.sort(namespace["assignments"][number])
         pt = np.setdiff1d(outer["positive_train_centers"], pv)

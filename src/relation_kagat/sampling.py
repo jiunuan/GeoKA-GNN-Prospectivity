@@ -1,9 +1,11 @@
-"""Freeze center-based sampling, an outer holdout and three development folds."""
+"""Freeze center-based sampling, an outer holdout and five development folds."""
 import hashlib
 import json
 import numpy as np
 from scipy.spatial import cKDTree
 from sklearn.model_selection import KFold
+
+CV_FOLDS = 5
 
 
 def expand_centers(frame, centers):
@@ -85,19 +87,20 @@ def _negative_centers(frame, positive, settings):
     return np.asarray(chosen, np.int64)
 
 
-def three_folds(frame, positive, negative, seed):
-    """Original grouped-positive / shuffled-negative three-fold algorithm."""
+def development_folds(frame, positive, negative, seed, *, n_splits=CV_FOLDS):
+    """Assign positive components together and shuffle background centers across folds."""
     groups = center_components(frame, positive)
-    if len(groups) < 3 or len(negative) < 3:
-        raise ValueError("Three folds require >=3 independent positive components and background centers")
+    if len(groups) < n_splits or len(negative) < n_splits:
+        raise ValueError(f"{n_splits} folds require at least {n_splits} independent positive components "
+                         f"and at least {n_splits} background centers")
     rng = np.random.default_rng(seed)
-    assignments, sizes = [[], [], []], [0, 0, 0]
+    assignments, sizes = [[] for _ in range(n_splits)], [0] * n_splits
     for group in sorted([groups[i] for i in rng.permutation(len(groups))], key=len, reverse=True):
         fold = int(np.argmin(sizes))
         assignments[fold].extend(group.tolist())
         sizes[fold] += len(group)
     result = []
-    for number, (nt, nv) in enumerate(KFold(3, shuffle=True, random_state=seed).split(negative)):
+    for number, (nt, nv) in enumerate(KFold(n_splits=n_splits, shuffle=True, random_state=seed).split(negative)):
         pv = np.sort(assignments[number])
         pt = np.setdiff1d(positive, pv)
         train = np.union1d(expand_centers(frame, pt), expand_centers(frame, negative[nt]))
@@ -113,7 +116,7 @@ def three_folds(frame, positive, negative, seed):
 
 def fixed_samples(frame, settings, manifest_path):
     serialized = frame.to_csv(index=False, float_format="%.17g", lineterminator="\n")
-    specification = dict(schema="center_three_fold_v2", settings=settings,
+    specification = dict(schema="center_five_fold_v3", settings=settings,
                          nodes_sha256=hashlib.sha256(serialized.encode()).hexdigest())
     if manifest_path.exists():
         saved = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -122,12 +125,13 @@ def fixed_samples(frame, settings, manifest_path):
         return saved
     positive = np.flatnonzero(frame.known_positive.to_numpy() == 1)
     fraction = float(settings["test_fraction"])
-    if not 0 < fraction < 1 or len(positive) < 4:
-        raise ValueError("Need >=4 positive centers and test_fraction in (0, 1)")
+    if not 0 < fraction < 1:
+        raise ValueError("test_fraction must be in (0, 1)")
     test_count = settings.get("test_positive_centers")
     test_count = max(1, int(round(len(positive) * fraction))) if test_count is None else int(test_count)
-    if not 1 <= test_count <= len(positive) - 3:
-        raise ValueError("Outer holdout must leave >=3 development positive centers")
+    if not 1 <= test_count <= len(positive) - CV_FOLDS:
+        raise ValueError(f"Outer holdout must contain at least one positive center "
+                         f"and leave at least {CV_FOLDS} for development")
     pdev, ptest = _outer_positive_split(frame, positive, test_count, int(settings["split_seed"]))
     negative = _negative_centers(frame, positive, settings)
     # Sort within the frozen outer partitions, as the original sampler does.
@@ -139,7 +143,7 @@ def fixed_samples(frame, settings, manifest_path):
     test = np.union1d(expand_centers(frame, ptest), expand_centers(frame, ntest))
     if np.intersect1d(development, test).size:
         raise ValueError("Outer development/test patches overlap")
-    folds = three_folds(frame, pdev, ndev, int(settings["cv_seed"]))
+    folds = development_folds(frame, pdev, ndev, int(settings["cv_seed"]), n_splits=CV_FOLDS)
     if any(np.intersect1d(f["validation"], test).size or np.intersect1d(f["train"], test).size for f in folds):
         raise ValueError("Outer test leaked into development folds")
     validations = [i for fold in folds for i in fold["validation"]]

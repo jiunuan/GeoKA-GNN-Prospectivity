@@ -25,13 +25,13 @@ class KANLinear(nn.Module):
     ) -> None:
         super().__init__()
         if in_features <= 0 or out_features <= 0:
-            raise ValueError("KAN 输入和输出维度必须大于 0。")
+            raise ValueError("KAN input and output dimensions must be positive")
         if grid_size <= 0 or spline_order <= 0:
-            raise ValueError("grid_size 和 spline_order 必须大于 0。")
+            raise ValueError("grid_size and spline_order must be positive")
         if base_activation.lower() != "silu":
-            raise ValueError("当前实验的 base_activation 必须为 SiLU。")
+            raise ValueError("base_activation must be SiLU")
         if grid_range[0] >= grid_range[1]:
-            raise ValueError("KAN grid_range 必须严格递增。")
+            raise ValueError("KAN grid_range must be strictly increasing")
 
         self.in_features = int(in_features)
         self.out_features = int(out_features)

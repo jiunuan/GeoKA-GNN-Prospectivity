@@ -4,15 +4,15 @@ from .pipeline import load_config, prepare, cross_validate, train, predict
 
 
 def _print_threshold(threshold):
-    print(f"Classification threshold = {threshold} (Youden J on pooled three-fold OOF scores)")
+    print(f"Classification threshold = {threshold} (Youden J on pooled five-fold OOF scores)")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Mineral prospectivity mapping with GeoKA-GNN")
     commands = parser.add_subparsers(dest="command", required=True)
     descriptions = {
-        "prepare": "Prepare inputs and fix the three development folds and outer test set.",
-        "cross-validate": "Run three development folds and select the raw-score cutoff by pooled OOF Youden J.",
+        "prepare": "Prepare inputs and fix the five development folds and outer test set.",
+        "cross-validate": "Run five development folds and select the raw-score cutoff by pooled OOF Youden J.",
         "train": "Refit on all development data and evaluate the outer test at the cutoff selected by cross-validation.",
         "predict": "Export a continuous area-percentile map after the raster quality checks.",
     }
