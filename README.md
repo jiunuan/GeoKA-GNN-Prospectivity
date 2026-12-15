@@ -25,9 +25,10 @@ python -m relation_kagat.cli demo --work outputs/demo --epochs 3
 python -B -m unittest discover -s tests -v
 ```
 
-The demo generates wholly artificial inputs and trains five development
-folds and a final refit. Use a fresh output directory for another demo. CPU is the
-default; set `training.device: cuda` after installing an appropriate PyTorch build.
+The demo generates wholly artificial inputs, runs five-fold cross-validation on
+the development set, and refits on the full development set. Use a fresh output
+directory for another demo. CPU is the default. Set `training.device: cuda` after
+installing an appropriate PyTorch build.
 The demo does not run the map-release gate. See [validation](docs/VALIDATION.md)
 for numerical comparisons against the original source on synthetic inputs.
 
@@ -43,10 +44,10 @@ python -m relation_kagat.cli train --config configs/private.local.yaml
 python -m relation_kagat.cli predict --config configs/private.local.yaml
 ```
 
-`train` automatically runs or verifies and reuses completed cross-validation, so
-the separate `cross-validate` command is optional. Preparation, CV and checkpoints
-are bound to the configuration and training recipe. Use a fresh run directory
-to prepare inputs and train under the five-fold protocol.
+`train` runs or reuses verified five-fold cross-validation before refitting on
+the full development set. The separate `cross-validate` command is optional.
+Preparation, CV and checkpoints are bound to the configuration and training
+recipe. Use a fresh run directory to switch to the five-fold protocol.
 
 ## Preprocessing and five-fold protocol
 
@@ -77,15 +78,16 @@ to prepare inputs and train under the five-fold protocol.
   approximately balanced folds and use seeded, shuffled five-fold KFold for background
   centers. The development set needs at least five independent positive components and five background centers.
   Each development node is validated exactly once. The outer test belongs to no development fold.
-- Train each development fold and the final refit for 400 epochs by default with
+- Train one model per development fold for 400 epochs by default with
   AdamW, BCE, weight decay `9.87e-3` and a peak learning rate of `2.77e-4`. Train
   with 30 epochs of linear warmup, followed by cosine decay to 0.5% of the peak.
   The warmup length and final learning-rate ratio are configurable.
-- Pool the raw OOF scores from the five final fold checkpoints and maximize Youden's index,
+- Pool the raw out-of-fold (OOF) scores from all five validation folds and maximize Youden's index,
   sensitivity + specificity - 1, to select the classification threshold. Ties use
-  the higher finite cutoff, with classification by score >= cutoff. Lock the
-  threshold before final refitting and save it with the checkpoint. Evaluate the
-  final model once on the outer test, whose labels never enter threshold selection.
+  the highest finite cutoff. Scores at or above that cutoff are classified as positive.
+- Lock the threshold, refit on the full development set with the same training
+  schedule, and save the threshold with the final checkpoint. Evaluate that model
+  once on the outer test using the saved threshold.
 
 Learning is transductive: held-out features and spatial connections are available,
 but held-out labels are excluded from the corresponding training. The research
@@ -133,7 +135,7 @@ Runs save fold-specific preprocessing, five CV checkpoints, OOF scores, fold
 mean/standard deviation, the final checkpoint and outer-test metrics. SHA-256
 binds inputs, samples, preparation, CV artifacts and the final checkpoint.
 Changed configurations require a new run directory.
-Completed three-fold runs can still be used for prediction from their existing run directories.
+Completed runs from earlier releases can still be used for prediction from their existing run directories.
 When a legacy checkpoint lacks a spline branch weight, it is loaded with $w_s=1$.
 
 Both `cross-validate` and `train` print the selected classification threshold.
